@@ -10,6 +10,24 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notes -d notes"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    image: notes-api:local
+    container_name: notes-app
+    environment:
+      # Trong mạng Docker, app gọi DB bằng tên service "db"
+      DATABASE_URL: postgresql+psycopg://notes:notes@db:5432/notes
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   pgdata:

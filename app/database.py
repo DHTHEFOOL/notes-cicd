@@ -16,3 +16,12 @@ engine = create_engine(
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
 Base = declarative_base()
+
+
+def get_db():
+    """Dependency của FastAPI: mỗi request dùng một session, xong thì đóng."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

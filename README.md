@@ -7,13 +7,13 @@
 ## Chạy trên máy (Windows, PowerShell)
 
 ```powershell
-# 1. Bật PostgreSQL bằng Docker
-docker compose up -d
+# 1. Chỉ bật PostgreSQL bằng Docker
+docker compose up -d db
 
 # 2. Tạo môi trường ảo và cài thư viện
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # 3. Tạo file cấu hình
 copy .env.example .env
@@ -24,12 +24,35 @@ uvicorn app.main:app --reload
 
 Mở http://localhost:8000/health (kết quả mong đợi: `{"status":"ok","database":"connected"}`) và http://localhost:8000/docs.
 
+## API ghi chú
+
+| Phương thức | Đường dẫn | Mô tả |
+|---|---|---|
+| POST | `/notes` | Tạo ghi chú (`title` bắt buộc, `content` tùy chọn) |
+| GET | `/notes?skip=0&limit=100` | Danh sách ghi chú |
+| GET | `/notes/{id}` | Xem một ghi chú |
+| PUT | `/notes/{id}` | Sửa ghi chú |
+| DELETE | `/notes/{id}` | Xóa ghi chú |
+
 ## Chạy test
+
+Test cần PostgreSQL đang chạy (`docker compose up -d db`). Test dùng database kiểm thử riêng `notes_test` (tự tạo nếu chưa có), nên không ảnh hưởng dữ liệu trong database `notes`. Có thể đổi bằng biến môi trường `TEST_DATABASE_URL`.
 
 ```powershell
 pytest -v
 ```
 
+## Chạy toàn bộ bằng Docker Compose
+
+```powershell
+docker compose up -d --build
+docker compose ps          # notes-app phải ở trạng thái healthy
+docker images notes-api    # xem kích thước image multi-stage
+```
+
+Mở http://localhost:8000/docs. Tắt: `docker compose down` (thêm `-v` để xóa luôn dữ liệu).
+
 ## Tiến độ
 
 - [x] Tuần 1: môi trường, khung ứng dụng, workflow đầu tiên
+- [x] Tuần 2: API CRUD ghi chú, unit test, Dockerfile multi-stage, Docker Compose

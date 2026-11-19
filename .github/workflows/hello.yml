@@ -7,14 +7,30 @@ on:
 jobs:
   hello:
     runs-on: ubuntu-latest
+
+    # PostgreSQL thật cho test CRUD (pipeline CI đầy đủ sẽ làm ở tuần 3)
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: notes
+          POSTGRES_PASSWORD: notes
+          POSTGRES_DB: notes
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U notes -d notes"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://notes:notes@localhost:5432/notes
+      TEST_DATABASE_URL: postgresql+psycopg://notes:notes@localhost:5432/notes_test
+
     steps:
       - name: Lấy mã nguồn
         uses: actions/checkout@v4
-
-      - name: Chào GitHub Actions
-        run: |
-          echo "Xin chao GitHub Actions"
-          uname -a
 
       - name: Cài Python
         uses: actions/setup-python@v5
@@ -22,7 +38,10 @@ jobs:
           python-version: "3.12"
 
       - name: Cài thư viện
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
 
       - name: Chạy test
         run: pytest -v
+
+      - name: Build Docker image
+        run: docker build -t notes-api:${{ github.sha }} .
