@@ -12,7 +12,7 @@ docker compose up -d db
 
 # 2. Tạo môi trường ảo và cài thư viện
 python -m venv .venv
-.venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 
 # 3. Tạo file cấu hình
@@ -42,6 +42,13 @@ Test cần PostgreSQL đang chạy (`docker compose up -d db`). Test dùng datab
 pytest -v
 ```
 
+Kiểm tra lint và độ phủ test:
+
+```powershell
+flake8 app tests
+pytest -v --cov=app --cov-report=term-missing
+```
+
 ## Chạy toàn bộ bằng Docker Compose
 
 ```powershell
@@ -56,3 +63,4 @@ Mở http://localhost:8000/docs. Tắt: `docker compose down` (thêm `-v` để 
 
 - [x] Tuần 1: môi trường, khung ứng dụng, workflow đầu tiên
 - [x] Tuần 2: API CRUD ghi chú, unit test, Dockerfile multi-stage, Docker Compose
+- [x] Tuần 3: pipeline CI (lint flake8, coverage, build và push image lên GHCR, cache)
