@@ -4,11 +4,15 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   hello:
     runs-on: ubuntu-latest
 
-    # PostgreSQL thật cho test CRUD (pipeline CI đầy đủ sẽ làm ở tuần 3)
+    # PostgreSQL thật cho test CRUD
     services:
       postgres:
         image: postgres:16
@@ -26,7 +30,6 @@ jobs:
 
     env:
       DATABASE_URL: postgresql+psycopg://notes:notes@localhost:5432/notes
-      TEST_DATABASE_URL: postgresql+psycopg://notes:notes@localhost:5432/notes_test
 
     steps:
       - name: Lấy mã nguồn
@@ -36,12 +39,40 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
 
       - name: Cài thư viện
         run: pip install -r requirements-dev.txt
 
-      - name: Chạy test
-        run: pytest -v
+      - name: Lint (flake8)
+        run: flake8 app tests
 
-      - name: Build Docker image
-        run: docker build -t notes-api:${{ github.sha }} .
+      - name: Chạy test và đo coverage
+        run: pytest -v --cov=app --cov-report=term-missing --cov-report=xml
+
+      - name: Lưu báo cáo coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.xml
+
+      - name: Cài Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Đăng nhập GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build và push image lên GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' }}
+          tags: ghcr.io/dhthefool/notes-api:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
