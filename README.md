@@ -59,8 +59,25 @@ docker images notes-api    # xem kích thước image multi-stage
 
 Mở http://localhost:8000/docs. Tắt: `docker compose down` (thêm `-v` để xóa luôn dữ liệu).
 
+## Triển khai (CD) lên máy ảo
+
+Pipeline `.github/workflows/ci-cd.yml` gồm 3 job chạy nối tiếp: `test` → `build` → `deploy`. Job trước lỗi thì job sau không chạy.
+
+- `test`: flake8, pytest kèm coverage (GitHub-hosted runner).
+- `build`: build image và push lên `ghcr.io/dhthefool/notes-api:<commit hash>`.
+- `deploy`: chỉ chạy khi push lên `main`, trên self-hosted runner (nhãn `notes-vm`) cài trong máy ảo Ubuntu (VirtualBox). Runner kéo image từ GHCR, chạy `deploy/docker-compose.prod.yml`, rồi gọi `/health` (`deploy/healthcheck.sh`). Health check không đạt thì job thất bại.
+
+Trên máy chủ cần file `~/notes-deploy/.env` (không commit) chứa:
+
+```
+POSTGRES_PASSWORD=<mật khẩu chỉ gồm chữ và số>
+```
+
+Triển khai thủ công một phiên bản trên máy chủ: `bash deploy/deploy.sh <commit hash>`. Phiên bản đang chạy được ghi ở `~/notes-deploy/current_tag`, lịch sử ở `~/notes-deploy/deploy_history.log`.
+
 ## Tiến độ
 
 - [x] Tuần 1: môi trường, khung ứng dụng, workflow đầu tiên
 - [x] Tuần 2: API CRUD ghi chú, unit test, Dockerfile multi-stage, Docker Compose
 - [x] Tuần 3: pipeline CI (lint flake8, coverage, build và push image lên GHCR, cache)
+- [x] Tuần 4: triển khai tự động (CD) lên máy ảo VirtualBox qua self-hosted runner, health check sau triển khai

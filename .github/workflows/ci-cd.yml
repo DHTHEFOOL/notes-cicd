@@ -1,16 +1,15 @@
-name: Hello CI
+name: CI/CD
 
 on:
   push:
   workflow_dispatch:
 
-permissions:
-  contents: read
-  packages: write
-
 jobs:
-  hello:
+  # ---------- CI: lint + test ----------
+  test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     # PostgreSQL thật cho test CRUD
     services:
@@ -57,6 +56,18 @@ jobs:
           name: coverage-report
           path: coverage.xml
 
+  # ---------- CI: build image và push lên GHCR ----------
+  build:
+    needs: test # test lỗi thì không build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+
       - name: Cài Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -76,3 +87,31 @@ jobs:
           tags: ghcr.io/dhthefool/notes-api:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ---------- CD: triển khai lên máy ảo (self-hosted runner) ----------
+  deploy:
+    needs: build # build/push lỗi thì không deploy
+    # Chỉ deploy khi push lên main (nhánh khác chỉ chạy CI)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, notes-vm]
+    permissions:
+      contents: read
+      packages: read
+    # Không cho 2 lần deploy chạy chồng lên nhau
+    concurrency:
+      group: deploy-vm
+      cancel-in-progress: false
+
+    steps:
+      - name: Lấy mã nguồn (file compose và script deploy)
+        uses: actions/checkout@v4
+
+      - name: Đăng nhập GHCR để kéo image
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Triển khai và health check
+        run: bash deploy/deploy.sh "${{ github.sha }}"
+
+      - name: Đăng xuất GHCR
+        if: always()
+        run: docker logout ghcr.io
