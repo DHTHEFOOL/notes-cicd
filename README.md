@@ -73,7 +73,21 @@ Trên máy chủ cần file `~/notes-deploy/.env` (không commit) chứa:
 POSTGRES_PASSWORD=<mật khẩu chỉ gồm chữ và số>
 ```
 
-Triển khai thủ công một phiên bản trên máy chủ: `bash deploy/deploy.sh <commit hash>`. Phiên bản đang chạy được ghi ở `~/notes-deploy/current_tag`, lịch sử ở `~/notes-deploy/deploy_history.log`.
+Triển khai thủ công một phiên bản trên máy chủ: `bash deploy/deploy.sh <commit hash>`. Phiên bản đang chạy tốt được ghi ở `~/notes-deploy/current_tag`, lịch sử ở `~/notes-deploy/deploy_history.log`.
+
+### Rollback tự động
+
+Nếu phiên bản mới không đạt health check, `deploy.sh` in log của container app, chạy lại phiên bản trong `current_tag` và health check lần nữa. Job deploy vẫn báo thất bại để biết bản mới bị lỗi.
+
+| Mã thoát | Ý nghĩa |
+|---|---|
+| 0 | Triển khai thành công |
+| 1 | Bản mới lỗi, đã rollback về bản cũ (hoặc không có bản cũ) |
+| 2 | Bản mới lỗi và rollback cũng lỗi, cần xử lý thủ công |
+
+### Triển khai một phiên bản cụ thể
+
+Tab **Actions → CI/CD → Run workflow** (nhánh `main`), điền `image_tag` là commit hash của image đã có trên GHCR. Để trống thì triển khai commit hiện tại.
 
 ## Tiến độ
 
