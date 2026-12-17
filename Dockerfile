@@ -14,6 +14,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Cài bản vá bảo mật Debian cho các gói có sẵn trong image gốc: tuần 6 Trivy phát hiện
+# 11 lỗ hổng mức HIGH đã có bản vá (glibc, OpenSSL, zstd, shadow-utils)
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 # Không chạy ứng dụng bằng root
 RUN useradd --create-home --uid 1000 appuser
 
