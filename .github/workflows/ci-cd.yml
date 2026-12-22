@@ -14,6 +14,10 @@ on:
 
 # Mọi action được ghim theo commit SHA (số phiên bản ghi ở chú thích):
 # tag phiên bản có thể bị ghi đè sang mã độc, commit SHA thì không đổi được.
+#
+# Luồng: test -> build (quét Trivy) -> deploy-staging (tự động)
+#        -> deploy-production (chờ duyệt thủ công qua GitHub Environments).
+# notify-staging báo khi staging xong và production đang chờ duyệt; notify báo kết quả cuối.
 
 jobs:
   # ---------- CI: lint + test ----------
@@ -117,20 +121,22 @@ jobs:
         if: github.event_name == 'push'
         run: docker push "$IMAGE"
 
-  # ---------- CD: triển khai lên máy ảo (self-hosted runner) ----------
-  deploy:
+  # ---------- CD 1: staging, triển khai tự động ----------
+  deploy-staging:
     needs: build # build/quét/push lỗi thì không deploy
     # Chỉ deploy từ nhánh main: khi push, hoặc khi chạy tay (nhánh khác chỉ chạy CI)
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: [self-hosted, notes-vm]
+    environment:
+      name: staging
+      url: http://localhost:8081/health
     permissions:
       contents: read
       packages: read
-    # Không cho 2 lần deploy chạy chồng lên nhau
     concurrency:
-      group: deploy-vm
+      group: deploy-staging
       cancel-in-progress: false
-    # Trạng thái do deploy.sh ghi ra, job notify dùng để báo rollback
+    # Trạng thái do deploy.sh ghi ra, job thông báo dùng để báo rollback
     outputs:
       status: ${{ steps.deploy.outputs.status }}
 
@@ -141,34 +147,76 @@ jobs:
       - name: Đăng nhập GHCR để kéo image
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Triển khai, health check, rollback nếu lỗi
+      - name: Triển khai lên staging, health check, rollback nếu lỗi
         id: deploy
         # Truyền tag qua biến môi trường thay vì chèn ${{ }} thẳng vào lệnh
         # để tránh chèn lệnh (script injection) từ ô nhập image_tag
         env:
           TAG: ${{ inputs.image_tag || github.sha }}
-        run: bash deploy/deploy.sh "$TAG"
+          ENV_NAME: staging
+          COMPOSE_PROJECT: notes-staging
+          APP_PORT: "8001"
+        run: DEPLOY_DIR="$HOME/notes-deploy-staging" bash deploy/deploy.sh "$TAG"
 
       - name: Đăng xuất GHCR
         if: always()
         run: docker logout ghcr.io
 
-  # ---------- Thông báo kết quả pipeline lên Discord ----------
-  notify:
-    needs: [test, build, deploy]
-    if: always() # chạy cả khi job trước thất bại hoặc bị bỏ qua
-    runs-on: ubuntu-latest
-    permissions: {} # không cần quyền nào của GITHUB_TOKEN
+  # ---------- CD 2: production, chỉ chạy sau khi được duyệt ----------
+  deploy-production:
+    needs: deploy-staging # staging lỗi thì không lên production
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, notes-vm]
+    # Môi trường production đặt Required reviewers: job chờ duyệt rồi mới chạy
+    environment:
+      name: production
+      url: http://localhost:8080/health
+    permissions:
+      contents: read
+      packages: read
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    outputs:
+      status: ${{ steps.deploy.outputs.status }}
 
     steps:
-      - name: Gửi thông báo Discord
-        # Mọi giá trị (kể cả nội dung commit) đi qua biến môi trường, không chèn ${{ }} vào lệnh
+      - name: Lấy mã nguồn (file compose và script deploy)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Đăng nhập GHCR để kéo image
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Triển khai lên production, health check, rollback nếu lỗi
+        id: deploy
         env:
+          TAG: ${{ inputs.image_tag || github.sha }}
+          ENV_NAME: production
+          COMPOSE_PROJECT: notes
+          APP_PORT: "8000"
+        run: DEPLOY_DIR="$HOME/notes-deploy" bash deploy/deploy.sh "$TAG"
+
+      - name: Đăng xuất GHCR
+        if: always()
+        run: docker logout ghcr.io
+
+  # ---------- Thông báo: staging xong, production chờ duyệt ----------
+  notify-staging:
+    needs: deploy-staging
+    if: needs.deploy-staging.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Lấy script thông báo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Gửi thông báo Discord
+        env:
+          MODE: staging_ready
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          TEST: ${{ needs.test.result }}
-          BUILD: ${{ needs.build.result }}
-          DEPLOY: ${{ needs.deploy.result }}
-          DEPLOY_STATUS: ${{ needs.deploy.outputs.status }}
+          STAGING: ${{ needs.deploy-staging.result }}
           TAG: ${{ inputs.image_tag || github.sha }}
           BRANCH: ${{ github.ref_name }}
           ACTOR: ${{ github.actor }}
@@ -176,46 +224,36 @@ jobs:
           RUN_NO: ${{ github.run_number }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ -z "$WEBHOOK" ]; then
-            echo "::warning::Chưa có secret DISCORD_WEBHOOK_URL, bỏ qua thông báo"
-            exit 0
-          fi
+        run: bash scripts/notify_discord.sh
 
-          RED=15158332; GREEN=3066993; ORANGE=15105570; BLUE=3447003; GREY=9807270
-          if [ "$TEST" = "failure" ]; then
-            TITLE="❌ Thất bại ở job test (lint hoặc test)"; COLOR=$RED
-          elif [ "$BUILD" = "failure" ]; then
-            TITLE="❌ Thất bại ở job build (build, quét Trivy hoặc push)"; COLOR=$RED
-          elif [ "$DEPLOY" = "success" ]; then
-            TITLE="✅ Triển khai thành công"; COLOR=$GREEN
-          elif [ "$DEPLOY" = "failure" ]; then
-            case "$DEPLOY_STATUS" in
-              rollback_ok)      TITLE="↩️ Phiên bản mới lỗi, đã tự rollback về phiên bản trước"; COLOR=$ORANGE ;;
-              rollback_fail)    TITLE="🚨 Phiên bản mới lỗi và rollback thất bại, cần xử lý thủ công"; COLOR=$RED ;;
-              fail_no_previous) TITLE="❌ Phiên bản mới lỗi, không có phiên bản cũ để rollback"; COLOR=$RED ;;
-              invalid_tag)      TITLE="❌ Tag image không hợp lệ, không triển khai"; COLOR=$RED ;;
-              *)                TITLE="❌ Thất bại ở job deploy"; COLOR=$RED ;;
-            esac
-          elif [ "$TEST" = "cancelled" ] || [ "$BUILD" = "cancelled" ] || [ "$DEPLOY" = "cancelled" ]; then
-            TITLE="⏹️ Lần chạy đã bị hủy"; COLOR=$GREY
-          else
-            TITLE="✅ CI đạt, không triển khai (nhánh $BRANCH)"; COLOR=$BLUE
-          fi
+  # ---------- Thông báo kết quả cuối cùng ----------
+  notify:
+    needs: [test, build, deploy-staging, deploy-production]
+    if: always() # chạy cả khi job trước thất bại hoặc bị bỏ qua
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
-          MSG="${COMMIT_MSG%%$'\n'*}"   # chỉ lấy dòng đầu của commit
-          MSG="${MSG:-(chạy tay, không có commit mới)}"
-          # shellcheck disable=SC2016 # dấu ` là định dạng code của Discord, cố ý để nguyên
-          DESC=$(printf 'Lần chạy #%s (%s) trên nhánh %s, người chạy: %s\nImage: `%s`\nCommit: %s\ntest: %s | build: %s | deploy: %s' \
-            "$RUN_NO" "$EVENT" "$BRANCH" "$ACTOR" "${TAG:0:7}" "${MSG:0:100}" "$TEST" "$BUILD" "$DEPLOY")
+    steps:
+      - name: Lấy script thông báo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-          # allowed_mentions rỗng: nội dung commit có @everyone cũng không ping ai
-          PAYLOAD=$(jq -n --arg title "$TITLE" --arg desc "$DESC" --arg url "$RUN_URL" --argjson color "$COLOR" \
-            '{username: "notes-cicd", allowed_mentions: {parse: []},
-              embeds: [{title: $title, description: $desc, url: $url, color: $color}]}')
-
-          if curl -fsS -H "Content-Type: application/json" -d "$PAYLOAD" "$WEBHOOK"; then
-            echo "Đã gửi thông báo Discord: $TITLE"
-          else
-            echo "::warning::Gửi thông báo Discord thất bại"
-          fi
+      - name: Gửi thông báo Discord
+        # Mọi giá trị (kể cả nội dung commit) đi qua biến môi trường, không chèn ${{ }} vào lệnh
+        env:
+          MODE: final
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TEST: ${{ needs.test.result }}
+          BUILD: ${{ needs.build.result }}
+          STAGING: ${{ needs.deploy-staging.result }}
+          STAGING_STATUS: ${{ needs.deploy-staging.outputs.status }}
+          PRODUCTION: ${{ needs.deploy-production.result }}
+          PRODUCTION_STATUS: ${{ needs.deploy-production.outputs.status }}
+          TAG: ${{ inputs.image_tag || github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          EVENT: ${{ github.event_name }}
+          RUN_NO: ${{ github.run_number }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/notify_discord.sh
