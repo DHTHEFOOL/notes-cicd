@@ -1,0 +1,23 @@
+# Chỉ dùng cho ĐO ĐẠC (workflow do-dac.yml), không dùng để triển khai.
+# Một giai đoạn trên image gốc đầy đủ python:3.12 (có sẵn trình biên dịch, thư viện
+# phát triển): cách viết Dockerfile đơn giản thường gặp, để so sánh với bản slim.
+FROM python:3.12
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home --uid 1000 appuser
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app ./app
+
+USER appuser
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

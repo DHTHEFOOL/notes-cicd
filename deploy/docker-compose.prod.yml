@@ -20,6 +20,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      # Lần đầu tạo database mới (volume trống) PostgreSQL cần khởi tạo dữ liệu:
+      # tuần 7 staging mất 46s, sát giới hạn 10 x 5s. Trong 60s đầu, lần kiểm tra
+      # lỗi không bị tính, còn đạt thì container healthy ngay.
+      start_period: 60s
 
   app:
     image: ghcr.io/dhthefool/notes-api:${IMAGE_TAG:?Chưa truyền IMAGE_TAG}

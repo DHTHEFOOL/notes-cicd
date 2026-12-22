@@ -1,0 +1,144 @@
+name: Do dac
+
+# Đo đạc hiệu năng, chỉ chạy tay từ tab Actions (Run workflow), không chạy khi push.
+#   build      : thời gian build có/không bộ đệm, kích thước và số lỗ hổng của 3 kiểu image
+#                (runner GitHub, không đụng tới máy chủ)
+#   trien-khai : thời gian triển khai và rollback trên STAGING (máy chủ, self-hosted runner);
+#                production không bị ảnh hưởng
+# Kết quả: bảng ở trang Summary của lần chạy và tệp CSV trong mục Artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      so_lan:
+        description: "Số lần lặp mỗi cấu hình (1-10)"
+        required: true
+        default: "5"
+      do_build:
+        description: "Đo build, kích thước, lỗ hổng image"
+        type: boolean
+        default: true
+      do_trien_khai:
+        description: "Đo triển khai và rollback trên staging"
+        type: boolean
+        default: true
+      tag_cu:
+        description: "Image tốt thứ hai để triển khai luân phiên (commit hash)"
+        required: true
+        default: "b041ecff0eb963b996d6890baf840eb6a2192323"
+      tag_loi:
+        description: "Image lỗi dùng để đo rollback (commit hash)"
+        required: true
+        default: "ad47cc3acae44207a855d6d1a607d419c033223b"
+
+permissions: {}
+
+jobs:
+  build:
+    if: inputs.do_build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      SO_LAN: ${{ inputs.so_lan }}
+      OUT: ket-qua-build.csv
+
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Quét ngay sau mỗi cấu hình vì lần đo kế tiếp xóa toàn bộ image và bộ đệm
+      - name: "Đo: multi-stage (Dockerfile chính)"
+        run: bash scripts/do_build.sh multi
+
+      - name: Quét lỗ hổng image multi-stage
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: do-dac:multi
+          format: json
+          output: trivy-multi.json
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: "Đo: một giai đoạn, python:3.12-slim"
+        run: bash scripts/do_build.sh single
+
+      - name: Quét lỗ hổng image một giai đoạn (slim)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: do-dac:single
+          format: json
+          output: trivy-single.json
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: "Đo: một giai đoạn, python:3.12 đầy đủ"
+        run: bash scripts/do_build.sh single-full
+
+      - name: Quét lỗ hổng image một giai đoạn (đầy đủ)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: do-dac:single-full
+          format: json
+          output: trivy-single-full.json
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Tổng hợp kết quả
+        run: >-
+          python3 scripts/tom_tat_do_dac.py build "$OUT"
+          trivy-multi.json trivy-single.json trivy-single-full.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Lưu kết quả
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ket-qua-do-build
+          path: |
+            ket-qua-build.csv
+            trivy-*.json
+
+  trien-khai:
+    if: inputs.do_trien_khai && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, notes-vm]
+    environment:
+      name: staging
+      url: http://localhost:8081/health
+    permissions:
+      contents: read
+      packages: read
+    # Cùng nhóm với job deploy-staging của ci-cd.yml: không triển khai chồng lên nhau
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Đăng nhập GHCR để kéo image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Đo triển khai và rollback trên staging
+        env:
+          SO_LAN: ${{ inputs.so_lan }}
+          TAG_MOI: ${{ github.sha }}
+          TAG_CU: ${{ inputs.tag_cu }}
+          TAG_LOI: ${{ inputs.tag_loi }}
+          OUT: ket-qua-trien-khai.csv
+        run: bash scripts/do_trien_khai.sh
+
+      - name: Tổng hợp kết quả
+        run: python3 scripts/tom_tat_do_dac.py trien-khai ket-qua-trien-khai.csv >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Lưu kết quả
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ket-qua-do-trien-khai
+          path: ket-qua-trien-khai.csv
+
+      - name: Đăng xuất GHCR
+        if: always()
+        run: docker logout ghcr.io
