@@ -3,8 +3,8 @@ name: Do dac
 # Đo đạc hiệu năng, chỉ chạy tay từ tab Actions (Run workflow), không chạy khi push.
 #   build      : thời gian build có/không bộ đệm, kích thước và số lỗ hổng của 3 kiểu image
 #                (runner GitHub, không đụng tới máy chủ)
-#   trien-khai : thời gian triển khai và rollback trên STAGING (máy chủ, self-hosted runner);
-#                production không bị ảnh hưởng
+#   trien-khai : thời gian triển khai và rollback trên STAGING (máy chủ, self-hosted runner),
+#                độ trễ /health khi đi qua nginx và khi gọi thẳng app; production không bị ảnh hưởng
 # Kết quả: bảng ở trang Summary của lần chạy và tệp CSV trong mục Artifacts.
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ on:
         type: boolean
         default: true
       do_trien_khai:
-        description: "Đo triển khai và rollback trên staging"
+        description: "Đo triển khai, rollback và độ trễ qua nginx trên staging"
         type: boolean
         default: true
       tag_cu:
@@ -129,15 +129,26 @@ jobs:
           OUT: ket-qua-trien-khai.csv
         run: bash scripts/do_trien_khai.sh
 
-      - name: Tổng hợp kết quả
+      - name: Tổng hợp kết quả triển khai và rollback
         run: python3 scripts/tom_tat_do_dac.py trien-khai ket-qua-trien-khai.csv >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Đo độ trễ qua nginx và gọi thẳng app
+        env:
+          SO_YEU_CAU: "100"
+          OUT: ket-qua-do-tre.csv
+        run: bash scripts/do_do_tre.sh
+
+      - name: Tổng hợp kết quả độ trễ
+        run: python3 scripts/tom_tat_do_dac.py do-tre ket-qua-do-tre.csv >> "$GITHUB_STEP_SUMMARY"
 
       - name: Lưu kết quả
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ket-qua-do-trien-khai
-          path: ket-qua-trien-khai.csv
+          path: |
+            ket-qua-trien-khai.csv
+            ket-qua-do-tre.csv
 
       - name: Đăng xuất GHCR
         if: always()

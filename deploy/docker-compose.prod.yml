@@ -3,8 +3,9 @@
 #   - app dùng image đã build sẵn trên GHCR (không build tại máy chủ)
 #   - mật khẩu DB đọc từ file .env của từng môi trường, không ghi trong repo
 #   - không mở cổng 5432 của PostgreSQL ra ngoài
+#   - nginx làm reverse proxy: chỉ nginx mở cổng ra máy chủ, app không mở cổng
 # Staging và production dùng chung file này nhưng khác tên project (-p),
-# nên container, mạng và volume dữ liệu tách riêng; cổng app chọn bằng APP_PORT.
+# nên container, mạng và volume dữ liệu tách riêng; cổng nginx chọn bằng APP_PORT.
 services:
   db:
     image: postgres:16
@@ -30,11 +31,31 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg://notes:${POSTGRES_PASSWORD}@db:5432/notes
-    ports:
-      - "${APP_PORT:-8000}:8000"
+    # Không có "ports": chỉ nginx gọi được app qua mạng Docker (http://app:8000)
     depends_on:
       db:
         condition: service_healthy
+
+  nginx:
+    image: nginx:1.30-alpine
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8000}:80"
+    volumes:
+      # deploy.sh chép cấu hình vào thư mục riêng của môi trường (DEPLOY_DIR/nginx);
+      # chạy tay không qua deploy.sh thì dùng thẳng deploy/nginx trong repo
+      - ${NGINX_CONF_DIR:-./nginx}:/etc/nginx/conf.d:ro
+    labels:
+      # deploy.sh truyền mã băm của cấu hình: cấu hình đổi thì nhãn đổi,
+      # Compose tạo lại container nginx để nạp cấu hình mới
+      notes.nginx-conf-hash: "${NGINX_CONF_HASH:-}"
+    depends_on:
+      - app
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
 
 volumes:
   pgdata:

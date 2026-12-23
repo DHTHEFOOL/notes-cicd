@@ -8,7 +8,8 @@
 #   ENV_NAME         tên môi trường ghi vào nhật ký: staging hoặc production
 #   DEPLOY_DIR       thư mục chứa .env, current_tag, deploy_history.log, deploy_metrics.csv
 #   COMPOSE_PROJECT  tên project Docker Compose; mỗi project có container, mạng, volume riêng
-#   APP_PORT         cổng trên máy chủ được map vào cổng 8000 của container app
+#   APP_PORT         cổng trên máy chủ do nginx mở; nginx chuyển tiếp vào app (cổng 8000
+#                    trong mạng Docker), app không mở cổng ra máy chủ
 # Mã thoát: 0 triển khai thành công
 #           1 triển khai thất bại, đã rollback thành công (hoặc không có bản cũ)
 #           2 triển khai thất bại và rollback cũng thất bại
@@ -62,6 +63,15 @@ compose() {
     --env-file "$DEPLOY_DIR/.env" "$@"
 }
 
+# Cấu hình nginx: bản trong repo (thư mục làm việc của runner, staging và production dùng chung)
+# được chép vào thư mục riêng của từng môi trường rồi mới gắn vào container. Nhờ vậy khi staging
+# lấy commit mới, cấu hình của production chỉ đổi khi production được triển khai.
+NGINX_SRC="$SCRIPT_DIR/nginx"
+NGINX_CONF_DIR="$DEPLOY_DIR/nginx"
+# Mã băm cấu hình gắn vào nhãn container: cấu hình đổi thì Compose tạo lại container nginx
+NGINX_CONF_HASH="$(cat "$NGINX_SRC"/*.conf | sha256sum | cut -c1-12)"
+export NGINX_CONF_DIR NGINX_CONF_HASH
+
 log_history() {
   echo "$(date '+%F %T') $*" >> "$HISTORY"
 }
@@ -90,8 +100,20 @@ echo "== [$ENV_NAME] Bắt đầu triển khai image tag $TAG lúc $(date '+%F %
 echo "== Project $COMPOSE_PROJECT, cổng $APP_PORT, thư mục $DEPLOY_DIR"
 echo "== Phiên bản đang chạy trước đó: ${PREV_TAG:-chưa có}"
 
-echo "== Kéo image từ GHCR"
 export IMAGE_TAG="$TAG"
+
+# Kiểm tra cú pháp cấu hình nginx mới trong một container tạm trước khi đụng tới môi trường đang chạy
+echo "== Kiểm tra cấu hình nginx"
+if ! NGINX_CONF_DIR="$NGINX_SRC" compose run --rm --no-deps -T --entrypoint nginx nginx -t; then
+  echo "Cấu hình nginx không hợp lệ, không triển khai"
+  set_status invalid_config
+  exit 1
+fi
+mkdir -p "$NGINX_CONF_DIR"
+rm -f "$NGINX_CONF_DIR"/*.conf
+cp "$NGINX_SRC"/*.conf "$NGINX_CONF_DIR"/
+
+echo "== Kéo image từ GHCR"
 T0=$SECONDS
 compose pull --quiet app
 PULL_S=$((SECONDS - T0))
@@ -116,6 +138,8 @@ START_S=$((SECONDS - T0))
 echo "== Phiên bản $TAG KHÔNG đạt health check sau ${START_S}s"
 echo "== Log 30 dòng cuối của container app:"
 compose logs --tail 30 app || true
+echo "== Log 5 dòng cuối của nginx:"
+compose logs --tail 5 nginx || true
 
 if [ -z "$PREV_TAG" ] || [ "$PREV_TAG" = "$TAG" ]; then
   log_history "FAIL $TAG (không có phiên bản cũ để rollback)"

@@ -3,6 +3,7 @@
 Cách dùng:
   python3 scripts/tom_tat_do_dac.py build ket-qua-build.csv [trivy-<cấu hình>.json ...]
   python3 scripts/tom_tat_do_dac.py trien-khai ket-qua-trien-khai.csv
+  python3 scripts/tom_tat_do_dac.py do-tre ket-qua-do-tre.csv
 """
 import csv
 import json
@@ -79,14 +80,43 @@ def tom_tat_trien_khai(duong_dan_csv):
             print(dong(*h.values()))
 
 
+def tom_tat_do_tre(duong_dan_csv):
+    with open(duong_dan_csv, encoding="utf-8") as f:
+        hang = list(csv.DictReader(f))
+    print("## Độ trễ một yêu cầu /health trên staging: qua nginx và gọi thẳng app\n")
+    print(dong("Đường đi", "Số yêu cầu", "HTTP 200", "Trung bình (ms)", "Độ lệch chuẩn (ms)",
+               "Trung vị (ms)", "P95 (ms)", "Nhỏ nhất (ms)", "Lớn nhất (ms)"))
+    print(dong(*["---"] * 9))
+    nhom = {}
+    for h in hang:
+        nhom.setdefault(h["duong_di"], []).append(h)
+    trung_binh = {}
+    for duong_di, ds in nhom.items():
+        dat = [float(h["thoi_gian_ms"]) for h in ds if h["ma_http"] == "200"]
+        if not dat:
+            print(dong(duong_di, len(ds), 0, "", "", "", "", "", ""))
+            continue
+        tb, dlc, nho, lon = thong_ke(dat)
+        trung_binh[duong_di] = tb
+        p95 = statistics.quantiles(dat, n=20, method="inclusive")[18] if len(dat) > 1 else dat[0]
+        print(dong(duong_di, len(ds), len(dat), f"{tb:.2f}", f"{dlc:.2f}", f"{statistics.median(dat):.2f}",
+                   f"{p95:.2f}", f"{nho:.2f}", f"{lon:.2f}"))
+    if "qua_nginx" in trung_binh and "truc_tiep" in trung_binh:
+        them = trung_binh["qua_nginx"] - trung_binh["truc_tiep"]
+        print(f"\nNginx thêm trung bình {them:.2f} ms mỗi yêu cầu.")
+
+
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("build", "trien-khai"):
+    che_do = {"build", "trien-khai", "do-tre"}
+    if len(sys.argv) < 3 or sys.argv[1] not in che_do:
         print(__doc__)
         sys.exit(1)
     if sys.argv[1] == "build":
         tom_tat_build(sys.argv[2], sys.argv[3:])
-    else:
+    elif sys.argv[1] == "trien-khai":
         tom_tat_trien_khai(sys.argv[2])
+    else:
+        tom_tat_do_tre(sys.argv[2])
 
 
 if __name__ == "__main__":

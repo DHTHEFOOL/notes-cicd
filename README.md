@@ -54,8 +54,9 @@ docker-compose.yml           chạy thử trên máy phát triển
 deploy/deploy.sh             triển khai, health check, rollback, ghi số liệu
 deploy/healthcheck.sh        gọi /health tối đa 30 lần, cách nhau 2 giây
 deploy/docker-compose.prod.yml   compose trên máy chủ (dùng chung cho staging và production)
+deploy/nginx/notes.conf      cấu hình nginx (reverse proxy trước ứng dụng)
 scripts/notify_discord.sh    gửi thông báo Discord
-scripts/do_build.sh, scripts/do_trien_khai.sh, scripts/tom_tat_do_dac.py   đo đạc hiệu năng
+scripts/do_build.sh, scripts/do_trien_khai.sh, scripts/do_do_tre.sh, scripts/tom_tat_do_dac.py   đo đạc hiệu năng
 do-dac/                      Dockerfile một giai đoạn, chỉ dùng để so sánh khi đo đạc
 .github/workflows/ci-cd.yml  pipeline CI/CD
 .github/workflows/do-dac.yml workflow đo đạc (chạy tay)
@@ -118,9 +119,11 @@ Máy chủ là máy ảo Ubuntu Server trong VirtualBox, cài Docker và GitHub 
 |---|---|---|
 | Thư mục cấu hình | `~/notes-deploy-staging` | `~/notes-deploy` |
 | Tên project Compose | `notes-staging` | `notes` |
-| Cổng trên máy ảo | 8001 | 8000 |
+| Cổng trên máy ảo (nginx) | 8001 | 8000 |
 | Địa chỉ từ Windows (chuyển cổng VirtualBox) | http://localhost:8081 | http://localhost:8080 |
 | Triển khai | tự động sau `build` | sau khi được duyệt |
+
+Mỗi môi trường gồm ba container: `db` (PostgreSQL), `app` (FastAPI) và `nginx` (reverse proxy). Chỉ nginx mở cổng ra máy ảo; app không mở cổng, chỉ nhận kết nối từ nginx qua mạng Docker của môi trường (`http://app:8000`). Cấu hình nginx ở `deploy/nginx/notes.conf`: ẩn phiên bản nginx, thêm header bảo mật, giới hạn 10 yêu cầu/giây cho mỗi địa chỉ nguồn (vượt quá trả HTTP 429), chuyển tiếp `X-Forwarded-For`, `X-Real-IP`.
 
 Mỗi thư mục cấu hình cần file `.env` (không commit, quyền 600) chứa:
 
@@ -136,7 +139,7 @@ Môi trường `production` (Settings → Environments) đặt **Required review
 
 ### Triển khai, health check và rollback
 
-`deploy/deploy.sh <commit hash>` kéo image từ GHCR, chạy Compose, gọi `/health`. Không đạt thì in log container, chạy lại phiên bản trong `current_tag` và health check lần nữa. Chọn môi trường bằng biến `ENV_NAME`, `DEPLOY_DIR`, `COMPOSE_PROJECT`, `APP_PORT` (mặc định là production).
+`deploy/deploy.sh <commit hash>` kiểm tra cấu hình nginx (`nginx -t` trong container tạm) rồi chép vào thư mục của môi trường, kéo image từ GHCR, chạy Compose, gọi `/health` qua nginx. Không đạt thì in log container, chạy lại phiên bản trong `current_tag` và health check lần nữa. Chọn môi trường bằng biến `ENV_NAME`, `DEPLOY_DIR`, `COMPOSE_PROJECT`, `APP_PORT` (mặc định là production).
 
 | Mã thoát | Ý nghĩa |
 |---|---|
@@ -144,7 +147,7 @@ Môi trường `production` (Settings → Environments) đặt **Required review
 | 1 | Bản mới lỗi, đã rollback về bản cũ (hoặc không có bản cũ) |
 | 2 | Bản mới lỗi và rollback cũng lỗi, cần xử lý thủ công |
 
-Trong mỗi thư mục cấu hình: `current_tag` (phiên bản đang chạy tốt), `deploy_history.log` (lịch sử), `deploy_metrics.csv` (thời gian kéo image, khởi động + health check, rollback, tổng của từng lần triển khai).
+Trong mỗi thư mục cấu hình: `current_tag` (phiên bản đang chạy tốt), `deploy_history.log` (lịch sử), `deploy_metrics.csv` (thời gian kéo image, khởi động + health check, rollback, tổng của từng lần triển khai), `nginx/` (bản cấu hình nginx môi trường đang dùng; staging lấy commit mới không làm đổi cấu hình của production).
 
 Triển khai một phiên bản cụ thể: **Actions → CI/CD → Run workflow** (nhánh `main`), điền `image_tag` là commit hash của image đã có trên GHCR; để trống thì triển khai commit hiện tại.
 
@@ -155,13 +158,14 @@ Triển khai một phiên bản cụ thể: **Actions → CI/CD → Run workflow
 - `GITHUB_TOKEN` chỉ cấp quyền cần thiết cho từng job; webhook Discord lưu trong GitHub Secrets.
 - Giá trị nhập từ người dùng (`image_tag`, nội dung commit) đi qua biến môi trường, không chèn trực tiếp vào lệnh; `deploy.sh` chỉ nhận tag dạng hex.
 - Container chạy bằng user thường; mật khẩu database của mỗi môi trường nằm trong `.env` trên máy chủ.
+- Ứng dụng không mở cổng trực tiếp, mọi yêu cầu đi qua nginx (giới hạn tốc độ, header bảo mật, không lộ phiên bản).
 
 ## Đo đạc hiệu năng
 
 **Actions → Do dac → Run workflow** (nhánh `main`):
 
 - `build` (runner GitHub): đo thời gian build khi không có bộ đệm và khi có bộ đệm (chỉ đổi mã ứng dụng), kích thước image và số lỗ hổng CRITICAL/HIGH của ba kiểu Dockerfile: multi-stage (`Dockerfile`), một giai đoạn trên `python:3.12-slim`, một giai đoạn trên `python:3.12` đầy đủ.
-- `trien-khai` (máy chủ): triển khai luân phiên hai image tốt rồi triển khai image lỗi trên **staging** để đo thời gian triển khai và rollback; production không bị ảnh hưởng.
+- `trien-khai` (máy chủ): triển khai luân phiên hai image tốt rồi triển khai image lỗi trên **staging** để đo thời gian triển khai và rollback; sau đó gọi `/health` 100 lần qua nginx và 100 lần thẳng vào app để đo độ trễ nginx thêm vào; production không bị ảnh hưởng.
 
 Mỗi cấu hình lặp `so_lan` lần (mặc định 5). Kết quả nằm ở trang Summary của lần chạy và trong Artifacts (`ket-qua-do-build`, `ket-qua-do-trien-khai`).
 
@@ -184,4 +188,4 @@ Khi cần dùng lại Docker Desktop: thay `off` bằng `auto` rồi khởi đ�
 - [x] Tuần 4: triển khai tự động (CD) lên máy ảo VirtualBox qua self-hosted runner, health check sau triển khai
 - [x] Tuần 5: rollback tự động khi health check thất bại
 - [x] Tuần 6: quét lỗ hổng Trivy, thông báo Discord, ghim action theo commit SHA, vá lỗ hổng image gốc
-- [x] Tuần 7: tách staging và production, duyệt thủ công trước khi lên production, ghi số liệu triển khai, workflow đo đạc
+- [x] Tuần 7: tách staging và production, duyệt thủ công trước khi lên production, nginx làm reverse proxy, ghi số liệu triển khai, workflow đo đạc
